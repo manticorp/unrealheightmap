@@ -13,7 +13,9 @@ import "leaflet-providers";
 import {format, promiseAllInBatches} from "./helpers";
 import {trackEvent, trackControl, trackDebounced, trackError} from "./analytics";
 import {exportFailureType, osmFailureType, uploadFailureType} from "./error-types";
-import {countDonatePrompt} from "./donate-prompt";
+import {exportFinished, closeExportPopup} from "./export-popup";
+import {ExportKind, UNREAL_SIZES} from "./export-target";
+import {addToTotals} from "./export-totals";
 import tippy from 'tippy.js';
 import JSZip from 'jszip';
 import {SETTINGS, SettingKey, SettingValues, buildHash, parseHash} from "./url-state";
@@ -166,15 +168,7 @@ export default class App {
   els: AppEls = {};
   inputs: AppInputs = {};
   imagesLoaded : ImageLocation[] = []
-  defaultSizes : string[] = [
-    '8129 x 8129',
-    '4033 x 4033',
-    '2017 x 2017',
-    '1009 x 1009',
-    '505 x 505',
-    '253 x 253',
-    '127 x 127',
-  ];
+  defaultSizes : string[] = UNREAL_SIZES.map(size => `${size} x ${size}`);
   powerOfTwoSizes : string[] = [
     '32 x 32',
     '64 x 64',
@@ -1892,7 +1886,6 @@ export default class App {
     this.els.contourButton.on('click', debounce(100, () => {
       trackEvent(`generate/contours/${this.inputs.contourFormat.val()}/${this.inputs.contourMode.val()}`);
       this.exportContours();
-      countDonatePrompt();
     }));
     this.toggleContourInputs();
   }
@@ -1951,6 +1944,7 @@ export default class App {
       ));
       this.els.outputText.append($('<p>').html(`${this.describeElevationDetail(state.latitude, input.zoom)} ${this.getElevationSource().attributionHtml}`));
       this.showResults();
+      this.exportFinished('contours');
     } catch (e) {
       console.error('Failed to export contours', e);
       this.hideProcessingProgress();
@@ -2076,7 +2070,6 @@ export default class App {
     this.els.meshButton.on('click', debounce(100, () => {
       trackEvent(`generate/mesh/${this.inputs.meshFormat.val()}/${this.getMeshOptions().solid ? 'solid' : 'surface'}`);
       this.exportMesh();
-      countDonatePrompt();
     }));
     this.els.previewButton.on('click', debounce(100, () => {
       trackEvent('preview/3d');
@@ -2287,6 +2280,7 @@ export default class App {
         this.els.outputText.append($('<p>').text('Y is up and the model is centred on the origin. UVs cover the top surface 0–1, so an albedo or normal map exported for the same area lines up directly.'));
       }
       this.showResults();
+      this.exportFinished('mesh');
     } catch (e) {
       console.error('Failed to export mesh', e);
       this.hideProcessingProgress();
@@ -2906,7 +2900,6 @@ export default class App {
     this.els.posterButton.on('click', debounce(100, () => {
       trackEvent(`generate/poster/${this.inputs.posterStyle.val()}/${this.inputs.posterPaper.val()}`);
       this.exportPoster();
-      countDonatePrompt();
     }));
     this.updatePosterControls();
   }
@@ -3703,6 +3696,7 @@ export default class App {
       this.els.outputText.append($('<p>').text(`Saved ${filename}: ${page.width} × ${page.height} px (${size} at ${dpi} dpi), ${theme.label}.`));
       this.els.outputImage.append($('<img class="poster-thumb" alt="Poster preview">').attr('src', url));
       this.showResults();
+      this.exportFinished('poster');
     } catch (e) {
       console.error('Poster failed', e);
       this.hideProcessingProgress();
@@ -4163,13 +4157,11 @@ export default class App {
       const tiling = this.inputs.tileMode.val()?.toString() || 'off';
       trackEvent(`generate/heightmap/${this.inputs.outputformat.val()}/${tiling === 'off' ? 'single' : 'tiled'}`);
       this.generate();
-      countDonatePrompt();
     }));
 
     this.els.generateAlbedo.on('click touchend', debounce(100, () => {
       trackEvent(`generate/albedo/${this.activeLayerKey()}`);
       this.generateAlbedo();
-      countDonatePrompt();
     }));
 
     this.inputs.maptype.on('change input', debounce(30, () => {
@@ -4791,7 +4783,7 @@ export default class App {
       })
       .catch((e) => {
         this.tileFailed = true;
-        this.displayError({text: `Failed to load image at tile x = ${state.x} y = ${state.y} - please try again`}, `tiles/${this.getElevationSource().id}`);
+        this.displayError({text: `Failed to load image at tile x = ${item.x} y = ${item.y} - please try again`}, `tiles/${this.getElevationSource().id}`);
       });
     }, items, 200, 0).then((result : TileLoadState[]) => {
       return new Promise((resolve, reject)  => {
@@ -4886,6 +4878,7 @@ export default class App {
         this.els.outputImage.prepend($('<p>').text(`Saved ${slices.length} tiled files.`));
       }
       this.showResults();
+      this.exportFinished('heightmap', state.width * state.height);
     }
   }
 
@@ -5094,7 +5087,10 @@ export default class App {
           const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
           return this.saveOutputAlbedo(image, [{...state, width: canvas.width, height: canvas.height}]);
         })
-        .then(() => this.showResults())
+        .then(() => {
+          this.showResults();
+          this.exportFinished('albedo');
+        })
         .catch(e => {
           console.error('Albedo failed', e);
           this.displayError({text: 'Could not make the albedo image. Please try again.'}, `albedo/${exportFailureType(e)}`);
@@ -5124,7 +5120,10 @@ export default class App {
         }
       }
       this.combineUrlsAndDownload(items)
-      .then(() => this.showResults())
+      .then((saved) => {
+        this.showResults();
+        if (saved) this.exportFinished('albedo');
+      })
       .finally(() => {
         this.inputs.zoom.val(oldZoom);
         this.map.setZoom(oldZoom);
@@ -5319,8 +5318,10 @@ export default class App {
       //@ts-ignore
       const output = await this.combineImagesSimple(items);
       if (output) {
-        return this.saveOutputAlbedo(output, items);
+        await this.saveOutputAlbedo(output, items);
+        return true;
       }
+      return false; // combineImagesSimple has logged why
     } finally {
       this.hideProcessingProgress();
     }
@@ -5350,9 +5351,8 @@ export default class App {
     img.onload = e => URL.revokeObjectURL( url );
 
     this.els.outputImage.append(img);
-    const downloaded = this.download(blob, fn);
+    this.download(blob, fn);
     this.appendGeoreferenceLinks(this.buildGeoreferenceFiles(s, fn));
-    return downloaded;
   }
   /** Show an error. `type` names it in analytics (error/<type>): fixed words only, no user data. */
   displayError(message : {text: string}, type : string) {
@@ -5421,6 +5421,7 @@ export default class App {
     }
     this.appendImportScripts(target, output.minBefore, output.maxBefore);
     this.showResults();
+    this.exportFinished('heightmap', target.width * target.height);
     return saved;
   }
   /** Splines, scatter files and notes from the pipeline: one zip plus individual links. */
@@ -5921,6 +5922,7 @@ export default class App {
   download(contents : Blob, fn : string) {
     const ext = fn.split('.').pop()?.toLowerCase();
     trackEvent(/_albedo_/.test(fn) ? 'download/albedo' : `download/${ext}`);
+    addToTotals({bytes: contents.size});
     const blobUrl = URL.createObjectURL(contents);
 
     // Create a link element
@@ -5948,6 +5950,7 @@ export default class App {
   }
 
   resetOutput() {
+    closeExportPopup();
     this.imagesLoaded = [];
     this.hideProcessingProgress();
     if (!this.els.outputContainer) {
@@ -6015,6 +6018,20 @@ export default class App {
     this.els.resultsEmpty?.hide();
     this.tabs.badge('results', 'new');
     this.tabs.show('results');
+  }
+  /** Thank the user for an export that worked, and point them at the right import guide. */
+  exportFinished(kind : ExportKind, pixels = 0) {
+    const size = this.getCurrentState();
+    const tiles = this.getTileExportConfig(size.width, size.height);
+    exportFinished({
+      kind,
+      format: this.inputs.outputformat?.val()?.toString(),
+      width: tiles.enabled ? tiles.tileWidth : size.width,
+      height: tiles.enabled ? tiles.tileHeight : size.height,
+      unrealNaming: tiles.enabled && this.shouldUseUnrealNaming(),
+      normalMap: this.inputs.normalMap?.val()?.toString(),
+      meshFormat: this.getMeshFormat(),
+    }, pixels);
   }
   async yieldToBrowser() {
     // requestAnimationFrame never fires in a background tab, which would stall

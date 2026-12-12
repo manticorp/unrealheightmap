@@ -103,40 +103,47 @@ header {
 .helper {
   margin-left: 0.5rem;
 }
-// Ko-fi prompt shown every few generate presses
-.donate-prompt {
+// Thank-you shown after each export: a card, or every few exports a dialog asking for a donation
+.export-popup {
   z-index: 2000; // above Leaflet panes (400) and controls (1000)
 
-  .modal-card {
-    max-width: 30rem;
-    border-top: 4px solid $primary;
+  p, ul {
+    margin-bottom: 0.75rem;
   }
 
-  .modal-card-body {
-    position: relative;
-    padding: 2rem 2rem 1.5rem;
-    background-color: $background;
+  .title {
+    margin-bottom: 0.75rem;
+    padding-right: 2rem;
   }
 
-  .donate-prompt-close {
+  &__close {
     position: absolute;
     top: 1rem;
     right: 1rem;
   }
 
-  .title {
-    padding-right: 2rem;
-  }
-
-  .donate-prompt-actions {
+  &__guides, &__actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.75rem;
-    margin-top: 1.5rem;
   }
 
-  .donate-prompt-kofi {
+  &__all-guides:not(.button) {
+    color: $grey-lighter;
+    text-decoration: underline;
+  }
+
+  &__nowrap {
+    white-space: nowrap;
+  }
+
+  &__stats {
+    padding-left: 1.25rem;
+    list-style: disc;
+  }
+
+  &__kofi {
     background-color: $primary;
     border-color: $primary;
     color: #fff;
@@ -154,7 +161,7 @@ header {
     }
   }
 
-  .donate-prompt-dismiss {
+  &__stop {
     color: $grey-lighter;
     text-decoration: none;
 
@@ -164,8 +171,47 @@ header {
     }
   }
 
-  .donate-prompt-stop {
-    margin-top: 1rem;
-    font-size: 0.85rem;
+  &--small {
+    // Over the map, clear of the results and the Generate button
+    position: fixed;
+    left: 1rem;
+    bottom: 1rem;
+    width: 24rem;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+    padding: 1.25rem;
+    border-top: 4px solid $primary;
+    border-radius: 4px;
+    background-color: $background;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+
+    // The map sits above the settings on narrow screens
+    @media screen and (max-width: 900px) {
+      top: 4.5rem;
+      bottom: auto;
+    }
+  }
+
+  &--big {
+    .modal-card {
+      max-width: 32rem;
+      border-top: 4px solid $primary;
+    }
+
+    .modal-card-body {
+      position: relative;
+      padding: 2rem 2rem 1.5rem;
+      background-color: $background;
+    }
+
+    hr {
+      margin: 1.25rem 0;
+      background-color: $grey;
+    }
+
+    .export-popup__kofi {
+      font-size: 1.15rem;
+    }
   }
 }
