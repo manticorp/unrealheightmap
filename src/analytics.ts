@@ -57,6 +57,24 @@ const send = (path: string) => {
  */
 export const trackEvent = (path: string) => send(path);
 
+const ERROR_REPEAT_MS = 10000;
+const lastErrorAt = new Map<string, number>();
+
+/**
+ * Record an error as `error/<type>`, e.g. error/osm/timeout. One failed export
+ * can raise the same error for hundreds of tiles, so repeats within a few
+ * seconds are skipped. `shown` also counts the plain `error` event, which totals
+ * the error messages people see.
+ */
+export const trackError = (type: string, shown: boolean = false) => {
+  for (const path of shown ? ['error', `error/${type}`] : [`error/${type}`]) {
+    const now = Date.now();
+    if (now - (lastErrorAt.get(path) ?? -Infinity) < ERROR_REPEAT_MS) continue;
+    lastErrorAt.set(path, now);
+    send(path);
+  }
+};
+
 /**
  * Record an event, but only once per burst: repeat calls with the same key
  * within `delay` ms replace the earlier one, so only the last is sent.

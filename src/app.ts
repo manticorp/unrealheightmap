@@ -11,7 +11,8 @@ import { throttle, debounce } from 'throttle-debounce';
 import * as  L from "leaflet";
 import "leaflet-providers";
 import {format, promiseAllInBatches} from "./helpers";
-import {trackEvent, trackControl, trackDebounced} from "./analytics";
+import {trackEvent, trackControl, trackDebounced, trackError} from "./analytics";
+import {exportFailureType, osmFailureType, uploadFailureType} from "./error-types";
 import {countDonatePrompt} from "./donate-prompt";
 import tippy from 'tippy.js';
 import JSZip from 'jszip';
@@ -1906,7 +1907,7 @@ export default class App {
   }
   async exportContours() {
     if (this.isOutputZoomTooHigh()) {
-      this.displayError({text: `Cannot export contours above output zoom ${this.getMaxOutputZoom()} with this elevation source`});
+      this.displayError({text: `Cannot export contours above output zoom ${this.getMaxOutputZoom()} with this elevation source`}, 'contours/zoom-too-high');
       return;
     }
     const button = this.els.contourButton;
@@ -1953,7 +1954,7 @@ export default class App {
     } catch (e) {
       console.error('Failed to export contours', e);
       this.hideProcessingProgress();
-      this.displayError({text: 'Could not build the contours. Please try again, or use a larger interval.'});
+      this.displayError({text: 'Could not build the contours. Please try again, or use a larger interval.'}, `contours/${exportFailureType(e)}`);
     } finally {
       button.prop('disabled', false).removeClass('is-loading');
       currentRequests = [];
@@ -2224,7 +2225,7 @@ export default class App {
   }
   async exportMesh() {
     if (this.isOutputZoomTooHigh()) {
-      this.displayError({text: `Cannot export a 3D model above output zoom ${this.getMaxOutputZoom()} with this elevation source`});
+      this.displayError({text: `Cannot export a 3D model above output zoom ${this.getMaxOutputZoom()} with this elevation source`}, 'mesh/zoom-too-high');
       return;
     }
     const button = this.els.meshButton;
@@ -2289,7 +2290,7 @@ export default class App {
     } catch (e) {
       console.error('Failed to export mesh', e);
       this.hideProcessingProgress();
-      this.displayError({text: 'Could not build the 3D model. Please try again, or lower the mesh resolution.'});
+      this.displayError({text: 'Could not build the 3D model. Please try again, or lower the mesh resolution.'}, `mesh/${exportFailureType(e)}`);
     } finally {
       button.prop('disabled', false).removeClass('is-loading');
       currentRequests = [];
@@ -2936,11 +2937,16 @@ export default class App {
     const state = this.getCurrentState();
     const aspect = state.phys.width / Math.max(1, state.phys.height);
     const page = pagePixels(paper, dpi, aspect, customMm);
-    let error = '';
-    if (paper === 'custom' && Math.min(...customMm) < 50) error = 'The poster needs to be at least 5 cm (2 in) on each side.';
-    else if (Math.max(page.width, page.height) > POSTER_MAX_SIDE || page.width * page.height > POSTER_MAX_PIXELS) error = `That's too big for the browser to draw (${page.width.toLocaleString()} × ${page.height.toLocaleString()} px). Lower the resolution or the size.`;
+    let error = '', errorType = '';
+    if (paper === 'custom' && Math.min(...customMm) < 50) {
+      error = 'The poster needs to be at least 5 cm (2 in) on each side.';
+      errorType = 'too-small';
+    } else if (Math.max(page.width, page.height) > POSTER_MAX_SIDE || page.width * page.height > POSTER_MAX_PIXELS) {
+      error = `That's too big for the browser to draw (${page.width.toLocaleString()} × ${page.height.toLocaleString()} px). Lower the resolution or the size.`;
+      errorType = 'too-big';
+    }
     return {
-      style, theme: POSTER_THEMES[style] ?? POSTER_THEMES.classic, paper, dpi, page, aspect, state, error,
+      style, theme: POSTER_THEMES[style] ?? POSTER_THEMES.classic, paper, dpi, page, aspect, state, error, errorType,
       contours: (this.inputs.posterContours.val() ?? 'auto').toString(),
       z: parseFloat((this.inputs.posterZ.val() ?? '1.5').toString()) || 1.5,
       title: (this.inputs.posterTitle.val() ?? '').toString(),
@@ -3088,7 +3094,7 @@ export default class App {
     if (!ids.length || !this.isEarth()) return Promise.resolve(null);
     const bbox = gridBBox(this.osmGridFor(state));
     if (bboxAreaKm2(bbox) > OSM_MAX_AREA_KM2) {
-      if (!quiet) this.displayError({text: `OpenStreetMap features skipped: the area is larger than ${OSM_MAX_AREA_KM2.toLocaleString()} km².`});
+      if (!quiet) this.displayError({text: `OpenStreetMap features skipped: the area is larger than ${OSM_MAX_AREA_KM2.toLocaleString()} km².`}, 'osm/too-large');
       return Promise.resolve(null);
     }
     const key = `${[bbox.south, bbox.west, bbox.north, bbox.east].map(v => v.toFixed(5)).join(',')}|${ids.slice().sort().join(',')}`;
@@ -3102,7 +3108,7 @@ export default class App {
       console.error('OSM fetch failed', e);
       this.osmCache.delete(key);
       const reason = controller.signal.aborted ? 'the OpenStreetMap server took too long to answer. Try again in a minute' : (e?.message ?? e);
-      if (!quiet) this.displayError({text: `OpenStreetMap features could not be downloaded (${reason}). The export carried on without them.`});
+      if (!quiet) this.displayError({text: `OpenStreetMap features could not be downloaded (${reason}). The export carried on without them.`}, `osm/${osmFailureType(e, controller.signal.aborted)}`);
       return null;
     }).finally(() => clearTimeout(timer));
     this.osmCache.set(key, promise);
@@ -3379,7 +3385,7 @@ export default class App {
       this.painter.showCoverage(result.coverage);
     } catch (e) {
       console.error('Paint preview failed', e);
-      this.displayError({text: 'Could not preview the painted layers. Please try again.'});
+      this.displayError({text: 'Could not preview the painted layers. Please try again.'}, `paint-preview/${exportFailureType(e)}`);
     } finally {
       button.removeClass('is-loading');
     }
@@ -3556,7 +3562,7 @@ export default class App {
       this.download(new Blob([png], {type: 'image/png'}), `${this.baseName(state)}_viewshed.png`);
     } catch (e) {
       console.error('Viewshed export failed', e);
-      this.displayError({text: 'Could not export the viewshed. Please try again.'});
+      this.displayError({text: 'Could not export the viewshed. Please try again.'}, `viewshed/${exportFailureType(e)}`);
     } finally {
       button.removeClass('is-loading');
     }
@@ -3665,12 +3671,12 @@ export default class App {
   }
   async exportPoster() {
     if (this.isOutputZoomTooHigh()) {
-      this.displayError({text: `Cannot make a poster above output zoom ${this.getMaxOutputZoom()} with this elevation source`});
+      this.displayError({text: `Cannot make a poster above output zoom ${this.getMaxOutputZoom()} with this elevation source`}, 'poster/zoom-too-high');
       return;
     }
     const settings = this.posterSettings();
     if (settings.error) {
-      this.displayError({text: settings.error});
+      this.displayError({text: settings.error}, `poster/${settings.errorType}`);
       return;
     }
     const button = this.els.posterButton;
@@ -3700,7 +3706,7 @@ export default class App {
     } catch (e) {
       console.error('Poster failed', e);
       this.hideProcessingProgress();
-      this.displayError({text: 'Could not make the poster. Try a lower resolution or a smaller paper size.'});
+      this.displayError({text: 'Could not make the poster. Try a lower resolution or a smaller paper size.'}, `poster/${exportFailureType(e)}`);
     } finally {
       button.prop('disabled', false).removeClass('is-loading');
       currentRequests = [];
@@ -4597,6 +4603,7 @@ export default class App {
     } catch (e) {
       console.error('Elevation file failed', e);
       trackEvent('elevation/upload-failed');
+      trackError(`upload/${uploadFailureType(e, file.name)}`);
       note.text(`Could not use ${file.name}: ${e?.message ?? e}`);
     }
   }
@@ -4753,6 +4760,7 @@ export default class App {
       return this.generateStreamedTiles(state, tileConfig)
       .catch(e => {
         console.error('Failed to generate tiles', e);
+        trackError(`heightmap-tiled/${exportFailureType(e)}`);
       }).finally(() => {
         this.els.generate.prop('disabled', false);
         currentRequests = [];
@@ -4761,13 +4769,17 @@ export default class App {
     return this.generateStandard(state)
     .catch(e => {
       console.error('Failed to load images', e);
+      trackError(`heightmap/${this.tileFailed ? 'tiles' : exportFailureType(e)}`);
     }).finally(() => {
       this.els.generate.prop('disabled', false);
       currentRequests = [];
     });
   }
 
+  /** A tile of the current export failed to load, which makes stitching fail too. */
+  tileFailed = false;
   generateStandard(state: ConfigState) {
+    this.tileFailed = false;
     const plan = this.planFor(state);
     const fetchState = plan.fetchState;
     const items = this.buildTileFetchList(fetchState);
@@ -4778,7 +4790,8 @@ export default class App {
         return im;
       })
       .catch((e) => {
-        this.displayError({text: `Failed to load image at tile x = ${state.x} y = ${state.y} - please try again`});
+        this.tileFailed = true;
+        this.displayError({text: `Failed to load image at tile x = ${state.x} y = ${state.y} - please try again`}, `tiles/${this.getElevationSource().id}`);
       });
     }, items, 200, 0).then((result : TileLoadState[]) => {
       return new Promise((resolve, reject)  => {
@@ -5084,7 +5097,7 @@ export default class App {
         .then(() => this.showResults())
         .catch(e => {
           console.error('Albedo failed', e);
-          this.displayError({text: 'Could not make the albedo image. Please try again.'});
+          this.displayError({text: 'Could not make the albedo image. Please try again.'}, `albedo/${exportFailureType(e)}`);
         })
         .finally(() => {
           this.hideProcessingProgress();
@@ -5298,6 +5311,7 @@ export default class App {
       return ctx.getImageData(0, 0, canvas.width, canvas.height);
     }).catch(e => {
       console.error(e);
+      trackError(`albedo/${exportFailureType(e)}`);
     });
   }
   async combineUrlsAndDownload(items : (ConfigState  & TileCoords & {url: string})[]) {
@@ -5340,8 +5354,9 @@ export default class App {
     this.appendGeoreferenceLinks(this.buildGeoreferenceFiles(s, fn));
     return downloaded;
   }
-  displayError(message : {text: string}) {
-    trackEvent('error');
+  /** Show an error. `type` names it in analytics (error/<type>): fixed words only, no user data. */
+  displayError(message : {text: string}, type : string) {
+    trackError(type, true);
     this.els.outputError.text(message.text);
 
     const errEl = $(`<article class="message is-danger">
@@ -5379,10 +5394,10 @@ export default class App {
         try {
           const rasters = await this.treeRastersFor(target, settings, (message, fraction) => this.showProcessingProgress(message, Math.round(fraction * 100)));
           if (rasters.length) terrain.trees = {settings, rasters};
-          else this.displayError({text: 'No tree data was found for this area, so the treemap was skipped.'});
+          else this.displayError({text: 'No tree data was found for this area, so the treemap was skipped.'}, 'trees/no-data');
         } catch (e) {
           console.error('Tree data failed', e);
-          this.displayError({text: 'The tree data could not be downloaded, so the treemap was skipped. Please try again.'});
+          this.displayError({text: 'The tree data could not be downloaded, so the treemap was skipped. Please try again.'}, `trees/${exportFailureType(e)}`);
         }
       }
       const options = this.getProcessOptions(target, true, {area, terrain});
