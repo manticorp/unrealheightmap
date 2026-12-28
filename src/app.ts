@@ -12,7 +12,7 @@ import * as  L from "leaflet";
 import "leaflet-providers";
 import {format, promiseAllInBatches} from "./helpers";
 import {trackEvent, trackControl, trackDebounced, trackError} from "./analytics";
-import {exportFailureType, osmFailureType, uploadFailureType} from "./error-types";
+import {exportFailureMessage, exportFailureType, osmFailureType, uploadFailureType} from "./error-types";
 import {exportFinished, closeExportPopup} from "./export-popup";
 import {ExportKind, UNREAL_SIZES} from "./export-target";
 import {addToTotals} from "./export-totals";
@@ -974,6 +974,7 @@ export default class App {
       this.els.generatorInfo.html(infoHtml);
     }
     this.updateTileSummary(state);
+    this.updateOsmArea();
     this.els.scaleInfoValues?.html('');
   }
   createOutputZoomControls(curLatLng: L.LatLngExpression) {
@@ -1614,6 +1615,11 @@ export default class App {
   updateOsmNote() {
     if (!this.els.osmNote || !this.inputs.width) return;
     this.updateLayerStatus?.();
+    this.updateOsmArea();
+  }
+  /** Say whether the area is small enough for OpenStreetMap, in the Layers tab and by the Generate button. */
+  updateOsmArea() {
+    if (!this.els.osmNote || !this.inputs.width) return;
     const ids = this.getOsmLayerIds();
     const area = bboxAreaKm2(gridBBox(this.osmGridFor(this.getCurrentState())));
     const tooBig = area > OSM_MAX_AREA_KM2;
@@ -1623,6 +1629,11 @@ export default class App {
         ? `This area is ${Math.round(area).toLocaleString()} km², too big for OpenStreetMap layers (max ${OSM_MAX_AREA_KM2.toLocaleString()} km²). They will be skipped.`
         : `${ids.length} layer${ids.length === 1 ? '' : 's'} will be exported with the heightmap. ${osmAttribution}`)
       : 'No OpenStreetMap layers selected.');
+    // Carving, painting, trees and buildings need OpenStreetMap too, not just the layers ticked here
+    const needed = this.osmLayersFor('heightmap').length > 0 || this.osmLayersFor('model').length > 0;
+    this.els.osmWarning?.toggle(tooBig && needed).text(tooBig && needed
+      ? `OpenStreetMap features will be skipped: this area is ${Math.ceil(area).toLocaleString()} km² and the limit is ${OSM_MAX_AREA_KM2.toLocaleString()} km². Use a smaller size or a higher output zoom to include them.`
+      : '');
   }
   /** Start downloading OSM features for an export; resolves to null when there's nothing to do. */
   fetchOsmForExport(state : ConfigState) : Promise<OsmFeature[] | null> {
@@ -3875,8 +3886,10 @@ export default class App {
       content: 'Use this to export the visible map in the preview. This is good for exporting satellite imagery or textures for texturing your map afterwards.',
     });
     this.els.progressHost = $('<div class="sidebar-foot__progress">');
+    this.els.osmWarning = $('<p class="sidebar-foot__warning" role="status">').hide();
     this.els.sidebarFoot.append(
       this.els.generatedColumn,
+      this.els.osmWarning,
       this.els.progressHost,
       $('<div class="buttons sidebar-foot__buttons">').append(this.els.generate, this.els.generateAlbedo),
     );
@@ -4752,7 +4765,7 @@ export default class App {
       return this.generateStreamedTiles(state, tileConfig)
       .catch(e => {
         console.error('Failed to generate tiles', e);
-        trackError(`heightmap-tiled/${exportFailureType(e)}`);
+        this.exportFailed('heightmap', 'heightmap-tiled', e, `Try smaller tiles${this.shouldZipTiles(0) ? ', or turn off "Zip Exports?"' : ''}.`);
       }).finally(() => {
         this.els.generate.prop('disabled', false);
         currentRequests = [];
@@ -4761,11 +4774,34 @@ export default class App {
     return this.generateStandard(state)
     .catch(e => {
       console.error('Failed to load images', e);
-      trackError(`heightmap/${this.tileFailed ? 'tiles' : exportFailureType(e)}`);
+      if (this.tileFailed) {
+        // Already on screen, see generateStandard
+        trackError('heightmap/tiles');
+        this.clearExportProgress();
+      } else {
+        this.exportFailed('heightmap', 'heightmap', e, this.heightmapMemoryTip());
+      }
     }).finally(() => {
       this.els.generate.prop('disabled', false);
       currentRequests = [];
     });
+  }
+
+  /** How to make a heightmap that ran out of memory fit. Tiles are only made one at a time in some modes, see shouldStreamTiles. */
+  heightmapMemoryTip() : string {
+    if (this.needsWholeArea()) return 'Try a smaller size.';
+    const streams = this.getNormaliseModeValue() === NormaliseMode.Off || this.hasManualNormRange();
+    return `Try a smaller size, or use Tiled Export${streams ? '' : ' with Norm. Mode set to Off'} (in the Export tab), which makes one tile at a time.`;
+  }
+  clearExportProgress() {
+    this.hideProcessingProgress();
+    this.els.outputText.empty();
+  }
+  /** Tell the user an export failed and why. `event` names the export in analytics (error/<event>/<type>). */
+  exportFailed(what : string, event : string, e : unknown, memoryTip? : string) {
+    const type = exportFailureType(e);
+    this.clearExportProgress();
+    this.displayError({text: exportFailureMessage(what, type, memoryTip)}, `${event}/${type}`);
   }
 
   /** A tile of the current export failed to load, which makes stitching fail too. */
@@ -5093,7 +5129,7 @@ export default class App {
         })
         .catch(e => {
           console.error('Albedo failed', e);
-          this.displayError({text: 'Could not make the albedo image. Please try again.'}, `albedo/${exportFailureType(e)}`);
+          this.exportFailed('albedo image', 'albedo', e);
         })
         .finally(() => {
           this.hideProcessingProgress();
@@ -5120,9 +5156,13 @@ export default class App {
         }
       }
       this.combineUrlsAndDownload(items)
-      .then((saved) => {
+      .then(() => {
         this.showResults();
-        if (saved) this.exportFinished('albedo');
+        this.exportFinished('albedo');
+      })
+      .catch(e => {
+        console.error('Albedo failed', e);
+        this.exportFailed('albedo image', 'albedo', e);
       })
       .finally(() => {
         this.inputs.zoom.val(oldZoom);
@@ -5226,7 +5266,7 @@ export default class App {
       }, 'image/jpeg', quality);
     });
   }
-  async combineImagesSimple(states : (ConfigState & TileCoords & {url: string})[]) : Promise<void|ImageData> {
+  async combineImagesSimple(states : (ConfigState & TileCoords & {url: string})[]) : Promise<ImageData> {
     const tileWidth = 256;
     const increment = 1/tileWidth;
 
@@ -5257,7 +5297,9 @@ export default class App {
 
     const promises : Promise<void>[] = [];
     let completed = 0;
+    let failed = false;
     const updateDownloadProgress = async () => {
+      if (failed) return; // other tiles can still arrive after one has failed
       completed += 1;
       const percent = total ? (completed / total) * 100 : 100;
       const label = total ? `Stitching albedo tiles (${completed}/${total})` : 'Stitching albedo tiles';
@@ -5309,19 +5351,13 @@ export default class App {
       await this.maybeYieldUi();
       return ctx.getImageData(0, 0, canvas.width, canvas.height);
     }).catch(e => {
-      console.error(e);
-      trackError(`albedo/${exportFailureType(e)}`);
+      failed = true;
+      throw e;
     });
   }
   async combineUrlsAndDownload(items : (ConfigState  & TileCoords & {url: string})[]) {
     try {
-      //@ts-ignore
-      const output = await this.combineImagesSimple(items);
-      if (output) {
-        await this.saveOutputAlbedo(output, items);
-        return true;
-      }
-      return false; // combineImagesSimple has logged why
+      await this.saveOutputAlbedo(await this.combineImagesSimple(items), items);
     } finally {
       this.hideProcessingProgress();
     }

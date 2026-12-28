@@ -458,6 +458,15 @@ span.info-icon {
     padding: 0;
     font-size: 0.78rem;
   }
+  &__warning {
+    margin: 0.35rem 0 0;
+    padding-left: 0.5rem;
+    border-left: 3px solid $warning;
+    color: $warning;
+    font-size: 0.78rem;
+    line-height: 1.35;
+  }
+
   .generatorInfo-primary {
     font-weight: 700;
     color: $grey-lighter;

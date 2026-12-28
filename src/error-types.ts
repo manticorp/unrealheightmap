@@ -17,6 +17,19 @@ export const exportFailureType = (e: unknown): 'memory' | 'network' | 'tiles' | 
   return 'other';
 };
 
+/**
+ * What to tell someone whose export failed. `what` is e.g. "heightmap";
+ * `memoryTip` says how to make an export like theirs need less memory.
+ */
+export const exportFailureMessage = (what: string, type: ReturnType<typeof exportFailureType>, memoryTip = 'Try a smaller size.') => {
+  switch (type) {
+    case 'memory': return `Your browser ran out of memory making the ${what}. ${memoryTip}`;
+    case 'network': return `Could not make the ${what} because a download failed. Please check your connection and try again.`;
+    case 'tiles': return `Could not make the ${what} because some map tiles failed to load. Please try again.`;
+    default: return `Could not make the ${what}. Please try again, or try a smaller size.`;
+  }
+};
+
 /** Why OpenStreetMap features couldn't be downloaded (see fetchOsmLayers for the messages). */
 export const osmFailureType = (e: unknown, aborted = false) => {
   if (aborted) return 'gave-up';

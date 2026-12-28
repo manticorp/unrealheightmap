@@ -1,6 +1,6 @@
 import {trackError} from '../src/analytics';
 import {loadDemFile} from '../src/dem-import';
-import {exportFailureType, osmFailureType, uploadFailureType} from '../src/error-types';
+import {exportFailureMessage, exportFailureType, osmFailureType, uploadFailureType} from '../src/error-types';
 import {fetchOsmLayers} from '../src/osm-layers';
 
 const caught = (fn: () => unknown) => {
@@ -25,6 +25,16 @@ describe('exportFailureType', () => {
     expect(exportFailureType(new Error('Maximum call stack size exceeded'))).toBe('other');
     expect(exportFailureType(new Error())).toBe('other');
     expect(exportFailureType(undefined)).toBe('other');
+  });
+});
+
+describe('exportFailureMessage', () => {
+  it('says why, and only gives the memory tip when memory ran out', () => {
+    expect(exportFailureMessage('heightmap', 'memory', 'Try smaller tiles.')).toBe('Your browser ran out of memory making the heightmap. Try smaller tiles.');
+    expect(exportFailureMessage('albedo image', 'memory')).toContain('smaller size');
+    expect(exportFailureMessage('albedo image', 'tiles', 'TIP')).toBe('Could not make the albedo image because some map tiles failed to load. Please try again.');
+    expect(exportFailureMessage('heightmap', 'network', 'TIP')).toMatch(/connection/);
+    expect(exportFailureMessage('heightmap', 'other', 'TIP')).not.toContain('TIP');
   });
 });
 
