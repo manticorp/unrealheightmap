@@ -5,7 +5,8 @@ import {addToTotals, describeTotals, readTotals} from "./export-totals";
 
 // After each export a small card thanks the user and links the import guide for
 // the program they're probably using. Every third export it's a dialog instead,
-// with their totals and a bigger ask for a donation.
+// which asks for a donation. The ask comes first there, with the guide as a plain
+// link below, because a guide button above it drew the clicks away from Ko-fi.
 
 const KOFI_URL = 'https://ko-fi.com/L4L212G6M7';
 const KOFI = '<span class="export-popup__nowrap">Ko-fi</span>';
@@ -30,19 +31,17 @@ export function closeExportPopup() {
   $(document).off('keydown.exportPopup');
 }
 
-const guideHtml = (settings: ExportSettings, target: ExportTarget | null) => {
-  const allGuides = '<a class="export-popup__all-guides" href="guides.html" target="_blank" rel="noopener">';
+/** The guide suggestion, or '' for posters and contours: finished pieces with no guide to importing them. */
+const guideHtml = (settings: ExportSettings, target: ExportTarget | null, buttons: boolean) => {
+  if (settings.kind === 'poster' || settings.kind === 'contours') return '';
+  const link = (href: string, name: string, label: string, button: boolean) =>
+    `<a class="${button ? 'button is-info ' : ''}export-popup__${name}" href="${href}" target="_blank" rel="noopener">${label}</a>`;
   if (target) {
     return `<p><strong>${target.question}</strong> We have a guide on the best way to ${target.id === 'print' ? 'print' : 'import'} these files, so be sure to check it out.</p>
-      <p class="export-popup__guides">
-        <a class="button is-info export-popup__guide" href="${target.guide}" target="_blank" rel="noopener">${target.guideLabel}</a>
-        ${allGuides}Using something else?</a>
-      </p>`;
+      <p class="export-popup__guides">${link(target.guide, 'guide', target.guideLabel, buttons)} ${link('guides.html', 'all-guides', 'Using something else?', false)}</p>`;
   }
-  // Posters and contours are finished pieces, with no guide to importing them
-  if (settings.kind === 'poster' || settings.kind === 'contours') return '';
   return `<p>We have guides on the best way to import these files into Unreal Engine, Blender, Godot, Unity and more.</p>
-    <p class="export-popup__guides">${allGuides.replace('class="', 'class="button is-info ')}See the import guides</a></p>`;
+    <p class="export-popup__guides">${link('guides.html', 'all-guides', 'See the import guides', buttons)}</p>`;
 };
 
 const kofiHtml = `<a class="button export-popup__kofi" href="${KOFI_URL}" target="_blank" rel="noopener">
@@ -60,45 +59,46 @@ const statsHtml = () => {
 function showPopup(settings: ExportSettings, big: boolean, track = true) {
   closeExportPopup();
   const target = guessTarget(settings);
-  const prefix = big ? 'donate-prompt' : 'export-popup';
+  const guide = guideHtml(settings, target, !big);
+  if (!big && !guide) return; // nothing to say beyond the download itself
   const send = (name: string) => { if (track) trackEvent(name); };
 
-  const thanks = `
+  const heading = `
     <button class="delete export-popup__close" type="button" aria-label="Close"></button>
-    <h2 id="exportPopupTitle" class="title ${big ? 'is-4' : 'is-5'}">Thanks for downloading!</h2>
-    ${guideHtml(settings, target)}`;
+    <h2 id="exportPopupTitle" class="title ${big ? 'is-4' : 'is-5'}">Thanks for downloading!</h2>`;
 
   if (big) {
     popup = $(`<div class="modal is-active export-popup export-popup--big" role="dialog" aria-modal="true" aria-labelledby="exportPopupTitle">
       <div class="modal-background"></div>
       <div class="modal-card"><section class="modal-card-body">
-        ${thanks}
-        <hr>
+        ${heading}
         ${statsHtml()}
-        <p>Please consider supporting us on ${KOFI}:</p>
+        <p>The app is free and ad-free. Please consider supporting us on ${KOFI}:</p>
         <div class="export-popup__actions">
           ${kofiHtml}
-          <button class="button is-text export-popup__stop" type="button">Don't ask again</button>
+          <button class="button is-text export-popup__later" type="button">Maybe later</button>
         </div>
+        <p class="export-popup__stop"><a href="#">Don't ask me again</a></p>
+        ${guide && `<hr>${guide}`}
       </section></div>
     </div>`);
   } else {
-    const donate = read(STOP_KEY) ? '' : `<p class="export-popup__donate">Loving the app? Support its development on ${KOFI}:</p>${kofiHtml}`;
-    popup = $(`<aside class="export-popup export-popup--small" role="status" aria-labelledby="exportPopupTitle">${thanks}${donate}</aside>`);
+    popup = $(`<aside class="export-popup export-popup--small" role="status" aria-labelledby="exportPopupTitle">${heading}${guide}</aside>`);
   }
 
   const dismiss = () => {
-    send(`${prefix}/dismiss`);
+    send(big ? 'donate-prompt/dismiss' : 'export-popup/dismiss');
     closeExportPopup();
   };
-  popup.find('.export-popup__close, .modal-background').on('click', dismiss);
+  popup.find('.export-popup__close, .export-popup__later, .modal-background').on('click', dismiss);
   popup.find('.export-popup__guide').on('click', () => send(`export-popup/guide/${target?.id}`));
   popup.find('.export-popup__all-guides').on('click', () => send('export-popup/guide/all'));
   popup.find('.export-popup__kofi').on('click', () => {
-    send(`${prefix}/kofi`);
+    send('donate-prompt/kofi');
     closeExportPopup();
   });
-  popup.find('.export-popup__stop').on('click', () => {
+  popup.find('.export-popup__stop a').on('click', (e) => {
+    e.preventDefault();
     write(STOP_KEY, '1');
     send('donate-prompt/stop');
     closeExportPopup();

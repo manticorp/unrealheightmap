@@ -129,7 +129,7 @@ header {
     gap: 0.75rem;
   }
 
-  &__all-guides:not(.button) {
+  &__guide:not(.button), &__all-guides:not(.button) {
     color: $grey-lighter;
     text-decoration: underline;
   }
@@ -161,14 +161,21 @@ header {
     }
   }
 
-  &__stop {
+  // No side padding, so it lines up with the Ko-fi button when it wraps below it on phones.
+  &__later.button {
+    padding-left: 0;
+    padding-right: 0;
     color: $grey-lighter;
-    text-decoration: none;
 
     &:hover, &:focus {
-      background-color: $grey-darker;
+      background-color: transparent;
       color: #fff;
     }
+  }
+
+  &__stop {
+    margin-top: 0.75rem;
+    font-size: 0.85rem;
   }
 
   &--small {
